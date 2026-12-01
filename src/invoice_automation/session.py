@@ -250,6 +250,9 @@ class Session:
             out.append(f"   upload: Items import first ({r.items_import}), then Purchase order" if r.items_import
                        else "   upload: Purchase order only")
             out += [f"   SWITCH ON in PowerSoft before uploading: {s}" for s in r.switch_on]
+            if r.supplier_moves:
+                out.append(f"   then Items import with Modify: {r.modify_file.name}")
+                out += [f"   supplier: {m}" for m in r.supplier_moves]
             out += [f"   {c}" if c.startswith("pack: ") else f"   staff: {c}" for c in r.confirmed]
             out += [f"   not for the shop: {s}" for s in r.skipped]
             out += [f"   price: {code} {name}: {old:.2f} -> {new:.3f} ({(new - old) / old * 100:+.0f}%)"

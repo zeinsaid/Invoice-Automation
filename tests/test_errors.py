@@ -24,6 +24,7 @@ def shop(tmp_path, monkeypatch):
                         ("PROCESSED", tmp_path / "processed.csv"), ("PRICE_CHANGES", tmp_path / "prices.csv"),
                         ("NEW_ITEMS", tmp_path / "new_items.csv")):
         monkeypatch.setattr(pipeline, name, value)
+    monkeypatch.setattr(pipeline.supplier_changes, "CHANGES", tmp_path / "supplier_changes.csv")
     monkeypatch.setattr(sm, "save_queue", lambda entries: None)
     monkeypatch.setattr(sm.Context, "load", classmethod(lambda cls: "reloaded"))
     return tmp_path
@@ -107,6 +108,7 @@ def test_finalize_that_stops_half_way_leaves_nothing_to_upload(shop, monkeypatch
                         ("PROCESSED", shop / "processed.csv"), ("PRICE_CHANGES", shop / "prices.csv"),
                         ("NEW_ITEMS", shop / "new_items.csv")):
         monkeypatch.setattr(pipeline, name, value)
+    monkeypatch.setattr(pipeline.supplier_changes, "CHANGES", shop / "supplier_changes.csv")
     assert pipeline._previous_processing(ev.invoice) is None
     pipeline.finalize(ev, ctx)
     assert [w["file"] for w in pipeline.waiting_uploads()] == ["Test INV1.xlsx"] and ev.entry.status == "done"

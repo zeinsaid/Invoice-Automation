@@ -1,4 +1,5 @@
-"""Write one PowerSoft import Excel per invoice (D-008), with flags as cell colours and comments (D-011)."""
+"""Write one PowerSoft import Excel per invoice (D-008), with flags as cell colours and comments (D-011), and
+the small Modify file for items that change supplier (D-036)."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,7 +38,13 @@ class OutputRow:
     invoice_lines: list[str] = field(default_factory=list)
 
 
-def write_invoice_excel(path: Path, rows: list[OutputRow], catalogue: Catalogue, supplier: str) -> None:
+def _code(item: Item):
+    """A code goes in as a number, like PowerSoft's own files. A barcode-long one (Coca-Cola 5449000000439) goes in
+    as text: as a number, PowerSoft read it as '5.4490000004E012' and made a new item (D-008 amendment)."""
+    return int(item.code) if item.code.isdigit() and len(item.code) < CODE_DIGITS else item.code
+
+
+def _sheet():
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -45,13 +52,27 @@ def write_invoice_excel(path: Path, rows: list[OutputRow], catalogue: Catalogue,
     for cell in ws[1]:
         cell.font = Font(bold=True)
         cell.fill = PatternFill("solid", fgColor="C0C0C0")
+    return wb, ws
 
+
+def _save(path: Path, wb, ws) -> None:
+    for col, fmt in NUMBER_FORMATS.items():
+        for cell in ws[col][1:]:
+            cell.number_format = fmt
+    for i, width in enumerate(WIDTHS):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = width
+    ws.freeze_panes = "A2"
+    ws.sheet_view.topLeftCell = "A1"
+    save_atomic(path, wb.save)
+
+
+def write_invoice_excel(path: Path, rows: list[OutputRow], catalogue: Catalogue, supplier: str) -> None:
+    wb, ws = _sheet()
     for r, row in enumerate(rows, start=2):
         item = row.item
-        # A code goes in as a number, like PowerSoft's own files. A barcode-long one (Coca-Cola 5449000000439) goes in
-        # as text: as a number, PowerSoft read it as '5.4490000004E012' and made a new item (D-008 amendment).
-        code = int(item.code) if item.code.isdigit() and len(item.code) < CODE_DIGITS else item.code
-        # A new item gets this supplier; an existing item keeps PowerSoft's details (the tool never edits them).
+        code = _code(item)
+        # A new item gets this supplier; an existing item keeps PowerSoft's details here. A change of supplier
+        # goes in its own file (D-036).
         item_supplier = supplier if item.local else item.supplier
         ws.append([
             "Item", code, code, item.barcode, item.description, round(row.quantity, 3), "PCS",
@@ -60,16 +81,21 @@ def write_invoice_excel(path: Path, rows: list[OutputRow], catalogue: Catalogue,
             catalogue.supplier_codes.get(item_supplier), item_supplier, item.brand or None, item.vat,
         ])
         _apply_flags(ws, r, row.flags)
+    _save(path, wb, ws)
 
-    for col, fmt in NUMBER_FORMATS.items():
-        for cell in ws[col][1:]:
-            cell.number_format = fmt
-    for i, width in enumerate(WIDTHS):
-        ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = width
-    ws.freeze_panes = "A2"
-    ws.sheet_view.topLeftCell = "A1"
 
-    save_atomic(path, wb.save)
+def write_supplier_changes(path: Path, rows: list[OutputRow], catalogue: Catalogue, supplier: str) -> None:
+    """The items moving to this supplier, for Items import with Modify ticked (D-036). Modify keeps an empty
+    name, barcode, category or brand but turns an empty cost or price into 0 and an empty unit into blank
+    (tested 2026-12-01), so those are filled: this invoice's cost, the export's retail price, PCS."""
+    wb, ws = _sheet()
+    for row in rows:
+        code = _code(row.item)
+        ws.append([
+            "Item", code, code, None, None, 0, "PCS", round(row.cost, 3), None, 0, None, row.item.price,
+            None, None, None, None, catalogue.supplier_codes.get(supplier), supplier, None, None,
+        ])
+    _save(path, wb, ws)
 
 
 def _apply_flags(ws, r: int, flags: list[Flag]) -> None:

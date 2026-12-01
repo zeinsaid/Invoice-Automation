@@ -23,13 +23,13 @@ from pathlib import Path
 
 import pymupdf
 
-from . import suppliers
+from . import supplier_changes, suppliers
 from .catalogue import Catalogue, Item, name_key
 from .extract import analyze_page
 from .matching import COST_CHECK_RATIO, Match, far_from, known_costs, match_line, similar_names, suggest_pack, usable_barcode
 from .model import MATCH, ORANGE, PACK, RED, UNREADABLE, ZEIN, Flag, Invoice, InvoiceLine
 from .files import save_atomic
-from .output import OutputRow, write_invoice_excel
+from .output import OutputRow, write_invoice_excel, write_supplier_changes
 from .supplier_items import PROVISIONAL, TABLE_PATH, TRUSTED, SupplierItem, SupplierItems, add_legacy_barcodes
 
 STATE_DIR = Path("data/state")
@@ -186,6 +186,8 @@ class Context:
             catalogue.add_local(item)
         for code in _load_switched_on():  # until an export shows them active (D-031 amendment)
             catalogue.switch_on(code)
+        # Supplier moves sent but not yet in an export count as done (D-036).
+        supplier_changes.apply(catalogue, supplier_changes.load(), set(_load_to_upload()))
         table = SupplierItems.load()
         if not LEGACY_BARCODES_DONE.exists():  # once per install (D-028)
             names = {code: item.description for code, item in catalogue.items.items()}
@@ -468,6 +470,8 @@ class Result:
     confirmed: list[str] = field(default_factory=list)  # what staff answered, for Zein's report
     skipped: list[str] = field(default_factory=list)  # lines left out as not for the shop (D-025)
     switch_on: list[str] = field(default_factory=list)  # "205 REESES ...": switch back on in PowerSoft first
+    supplier_moves: list[str] = field(default_factory=list)  # "233 LAYS ...: Corina -> Athenites" (D-036)
+    modify_file: Path | None = None  # the Modify file for those moves
 
     @property
     def new_items(self) -> int:
@@ -488,26 +492,32 @@ def finalize(ev: Evaluation, ctx: Context) -> Result:
     inv = ev.invoice
     name = f"{inv.short_name} {inv.number}" + (f" {inv.date:%Y-%m-%d}" if inv.date else "")
     output_file = READY_DIR / f"{name}.xlsx"
+    modify_file = READY_DIR / f"{name} - supplier changes - MODIFY.xlsx"
     # All or nothing: if a file is open in Excel, stop before any code is issued or anything is written.
-    _check_writable([output_file, ctx.table.path, NEW_ITEMS, PROCESSED, PRICE_CHANGES])
+    _check_writable([output_file, modify_file, ctx.table.path, NEW_ITEMS, PROCESSED, PRICE_CHANGES,
+                     supplier_changes.CHANGES])
     try:
-        return _finalize(ev, ctx, output_file)
+        return _finalize(ev, ctx, output_file, modify_file)
     except Exception:
-        _take_back(output_file)
+        _take_back(output_file, modify_file)
         raise
 
 
-def _take_back(output_file: Path) -> None:
+def _take_back(output_file: Path, modify_file: Path) -> None:
     try:
-        output_file.unlink(missing_ok=True)
         waiting = _load_to_upload()
-        if waiting.pop(output_file.name, None) is not None:
-            _save_to_upload(waiting)
+        for f in (output_file, modify_file):
+            f.unlink(missing_ok=True)
+            waiting.pop(f.name, None)
+        _save_to_upload(waiting)
+        memory = supplier_changes.load()  # a move whose file was taken back was never sent
+        if any(r["file"] == modify_file.name for r in memory):
+            supplier_changes.save([r for r in memory if r["file"] != modify_file.name])
     except Exception:  # noqa: BLE001 - the error that got us here is the one worth reporting
         pass
 
 
-def _finalize(ev: Evaluation, ctx: Context, output_file: Path) -> Result:
+def _finalize(ev: Evaluation, ctx: Context, output_file: Path, modify_file: Path) -> Result:
     inv = ev.invoice
     a = ev.entry.answers
     result_rows: dict[str, OutputRow] = {}
@@ -555,17 +565,35 @@ def _finalize(ev: Evaluation, ctx: Context, output_file: Path) -> Result:
                 row.flags.append(Flag(RED, "supplier", f"'{inv.supplier}' has no supplier code in "
                                                        "data/powersoft/suppliers.xlsx. Add it, then fix this cell."))
 
+    # D-036: items we used to get elsewhere move to this supplier (latest invoice wins). Decided before
+    # _learn, which only touches this supplier's rows anyway.
+    invoice_day = str(inv.date or date.today())
+    memory = supplier_changes.load()
+    moves = supplier_changes.find_moves([row.item for row in rows], inv.supplier, invoice_day, ctx.catalogue,
+                                        ctx.table, _invoice_dates(), memory)
+
     _learn(ev, ctx)
     write_invoice_excel(output_file, rows, ctx.catalogue, inv.supplier)
+    moved = {m.code for m in moves}
+    if moves:
+        write_supplier_changes(modify_file, [row for row in rows if row.item.code in moved], ctx.catalogue,
+                               inv.supplier)
     ctx.table.save()
     _record_price_changes(inv, changes)
     skipped = [f"Line {line.line_no} '{line.description}', {line.amount_excl_vat * (1 + line.vat_rate / 100):.2f} "
                "incl. VAT" for line in ev.skipped]
     switch_on = [f"{row.item.code} {row.item.description}" for row in rows if row.item.code in ctx.catalogue.switched_on]
-    result = Result(inv, rows, output_file, changes, confirmed, skipped, switch_on)
+    result = Result(inv, rows, output_file, changes, confirmed, skipped, switch_on, [str(m) for m in moves],
+                    modify_file if moves else None)
     _save_switched_on(ctx.catalogue.switched_on)
     waiting = _load_to_upload()
     waiting[output_file.name] = {"items_import": result.items_import, "made": str(date.today()), "switch_on": switch_on}
+    if moves:
+        waiting[modify_file.name] = {"items_import": "", "made": str(date.today()), "switch_on": [],
+                                     "modify": result.supplier_moves}
+        supplier_changes.save(supplier_changes.remember(memory, moves, invoice_day, modify_file.name))
+        for m in moves:  # the next invoice in this run sees the new supplier
+            ctx.catalogue.items[m.code].supplier = m.new
     _save_to_upload(waiting)
     # Last: once it is recorded, running the invoice again asks "already done" (D-018).
     _record_processed(inv, output_file)
@@ -604,7 +632,8 @@ def waiting_uploads() -> list[dict]:
     files = sorted((f for f in READY_DIR.glob("*.xlsx") if not f.name.startswith("~$")),
                    key=lambda f: (waiting.get(f.name, {}).get("made", ""), f.name)) if READY_DIR.exists() else []
     return [{"file": f.name, "items_import": waiting.get(f.name, {}).get("items_import", ""),
-             "made": waiting.get(f.name, {}).get("made", ""), "switch_on": waiting.get(f.name, {}).get("switch_on", [])}
+             "made": waiting.get(f.name, {}).get("made", ""), "switch_on": waiting.get(f.name, {}).get("switch_on", []),
+             "modify": waiting.get(f.name, {}).get("modify", [])}
             for f in files]
 
 
@@ -809,6 +838,19 @@ def _previous_processing(inv: Invoice) -> dict | None:
         return None
     with PROCESSED.open(encoding="utf-8", newline="") as f:
         return next((r for r in csv.DictReader(f) if r["supplier"] == inv.supplier and r["invoice"] == inv.number), None)
+
+
+def _invoice_dates() -> dict[tuple[str, str], str]:
+    """(supplier, invoice number) -> the invoice's own date, from the file name it was given ('... 2026-11-25.xlsx');
+    the day it was processed if the paper had no date. For "latest wins" (D-036)."""
+    if not PROCESSED.exists():
+        return {}
+    dates = {}
+    with PROCESSED.open(encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            m = re.search(r"(\d{4}-\d{2}-\d{2})\.xlsx$", r["file"])
+            dates[(r["supplier"], r["invoice"])] = m.group(1) if m else r["processed"][:10]
+    return dates
 
 
 def _record_processed(inv: Invoice, output_file: Path) -> None:

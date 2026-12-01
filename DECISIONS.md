@@ -40,6 +40,8 @@ Numbered record of design decisions: what was decided, why, and what else was co
 | D-032 | An invoice the tool fails on waits for Zein; the others carry on | Accepted |
 | D-033 | Every line's cost is checked against what we pay; far off means a question | Accepted |
 | D-034 | Hell Beverages: a new supplier, read like Coca-Cola; VAT rounded per line | Accepted |
+| D-035 | Jawda LTD (Zeina tissues): a new supplier, read by name; the total is the final total | Accepted |
+| D-036 | An item's supplier follows the latest invoice: a small Modify file per invoice, plus a one-time catch-up | Accepted |
 
 ---
 
@@ -1147,3 +1149,39 @@ Zein: "No matter how wrong our prices are in the system, they're not going to be
 - *Ask Zein how the shop sells Zeina before writing the profile.* Not needed: the new-item form asks exactly that, starts at the paper's number, and shows the cost per piece underneath; staff have the product in hand.
 
 **Reasoning.** Same pattern as every new layout (D-021, D-029, D-034): a short profile says what each column means, and the shared matching, questions and checks do the rest. What the paper doesn't say (barcodes, what the shop sells as one piece) is asked once of the person holding the product, then learned.
+
+
+## D-036: An item's supplier follows the latest invoice: a small Modify file per invoice, plus a one-time catch-up
+
+**Status:** Accepted · 2026-12-01
+
+**Context.** The manager orders from Athenites with PowerSoft's sales report, filtered on the item's supplier field (not on purchases). Many items we used to buy elsewhere now come from Athenites (Lay's from Corina, 7Days and Pringles from Argosy, Kinder and Nutella from Kypropharm), and Hell drinks now come from Hell directly, so the report missed items and showed others under the wrong supplier. He asked for the tool to keep suppliers up to date.
+
+The tool never used PowerSoft's supplier field for matching: the learned table is keyed by the supplier on the paper (D-006, D-018). So moving an item to another supplier needs no new export, no change to the learned table and no change to the invoice Excel. The only way to change an existing item from Excel is Items import with **Modify ticked**, which overwrites the item with what is in the row.
+
+**Test in PowerSoft (2026-12-01, inactive item `ITEMCODE`).** File 1 set every field (Modify works on an inactive item). File 2 had only the code and a new supplier:
+- the supplier changed;
+- name, barcode, category and brand were **kept**;
+- cost and retail prices became **0**, the unit of measure went **blank**;
+- VAT unchanged (Modify never changes it, D-019);
+- the main barcode never changed, not even in file 1: Modify can't fix a barcode.
+
+**Decision.**
+- **Latest wins, by invoice date.** When an invoice is finished, each existing item on it whose PowerSoft supplier is another one moves to the invoice's supplier, unless the newest invoice from that other supplier with this item is as new or newer. Dates come from the invoice file names in `processed_invoices.csv`, so an old invoice scanned late can't move an item back. Ties keep the current supplier.
+- **A small file of its own**, `<invoice> - supplier changes - MODIFY.xlsx`, with only the items that move. A row has the code, PCS, **this invoice's cost** (what Generate invoice sets anyway), the **export's retail price** and the new supplier; name, barcode, category, brand and VAT are left empty (kept). The invoice Excel is unchanged and is still uploaded without Modify.
+- **Done screen:** the MODIFY file is the last PowerSoft step, "Items import, Modify TICKED", with each move in words. The Purchase order step says "except the MODIFY ones". Zein's report lists the moves ("supplier: ...").
+- **Memory:** `data/state/supplier_changes.csv` keeps what was sent, so the next invoice doesn't send it again while the export still shows the old supplier. A line is dropped once an export shows the move, or once an export made after the file was marked as uploaded still doesn't (Modify not ticked), so the move is sent again. A finish that fails takes the file and its memory line back (D-032).
+- **No move** for a new item (it already gets the invoice's supplier) or for a supplier without a code in `suppliers.xlsx`.
+- **One-time catch-up (2026-12-01):** from the shop's learned table, every item seen on an invoice was moved to its latest supplier: **77 items**, uploaded as full rows from that day's export (the test had just shown that empty numbers become 0). Checked against the next export: 77/77 moved, nothing else changed. Only 9 of 758 items seen on invoices were bought from two suppliers.
+
+**Alternatives considered.**
+- *Upload the invoice Excel a third time, with Modify.* Rejected: it rewrites every item on the invoice from the export (100 lines on an Athenites invoice), so any price changed by hand since the last export comes back on all of them; and a code clash with an item the manager made by hand would overwrite his item instead of being skipped (D-031).
+- *Fill name, barcode, category and brand from the export too.* Rejected: an empty cell keeps them, so filling them can only undo a hand edit. The barcode can't be changed this way anyway.
+- *Only the code and the supplier.* Rejected after the test: cost and retail price would become 0.
+- *A monthly list, uploaded right after a fresh export.* Safer, but a switched item would be missing from the manager's report for weeks.
+- *Pin an item to one supplier (e.g. Orbit stays Andrikian).* Not done: the manager knows an item bought from two suppliers can flip, and he orders mainly from Athenites.
+- *Change the supplier in the export file itself.* Rejected: the export stays an exact copy of PowerSoft; the memory file does the same job.
+
+**Accepted risk.** The retail price comes from the export. If the manager changes a price by hand and there is no new export on the shop PC, the next move of that item puts the old price back. He knows (2026-12-01): hand edits are rare, and he tells Zein so the export is refreshed (the same rule as items made by hand).
+
+**Reasoning.** Only the items actually moving are touched, and only the fields Modify would otherwise zero are filled: the cost is the invoice's own (never stale), so the one field that can be out of date is the retail price, for an item that is also changing supplier. It needs no attention from Zein after an update.

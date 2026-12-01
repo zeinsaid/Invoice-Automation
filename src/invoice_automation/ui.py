@@ -679,8 +679,9 @@ class App:
 
     def upload_steps(self, parent, waiting):
         """What staff do next in PowerSoft, so nobody has to open each Excel to decide. New items need Items
-        import first; then every file is uploaded as a Purchase order, which also updates costs (D-008). Then staff tick what they uploaded, and those files move to
-        'Uploaded', so nothing can go in twice."""
+        import first; then every invoice file is uploaded as a Purchase order, which also updates costs (D-008);
+        last, any supplier changes go in with Modify ticked (D-036). Then staff tick what they uploaded, and those
+        files move to 'Uploaded', so nothing can go in twice."""
         bg = "#eef5ee"
         box = tk.Frame(parent, bg=bg, padx=16, pady=10)
         box.pack(fill="x", pady=(0, 6))
@@ -704,19 +705,35 @@ class App:
             for w in first:
                 self.label(box, f"      {name(w)}   ({w['items_import']})", 13).configure(bg=bg)
             step += 1
-        what = "ALL the files" if len(waiting) > 1 else "the file"
-        self.label(box, f"{step}.  Purchase order: {what} below.", 14, True, pady=(6, 0)).configure(bg=bg)
-        if first:
-            self.label(box, "Do the Items import first: the purchase order needs the new items to be in PowerSoft.",
-                       12, color=GREY, pady=(2, 0)).configure(bg=bg)
-        step += 1
-        # D-008 amendment (2026-11-09): an uploaded purchase order is only a supplier order. Stock and costs
-        # change when its invoice is generated; one was missed on 6 Nov.
-        self.label(box, f"{step}.  Orders > Supplier orders: select each one and press Generate invoice.", 14, True,
-                   pady=(6, 0)).configure(bg=bg)
-        self.label(box, "Until then nothing changes in PowerSoft: no stock, no new costs.", 12, color=GREY,
-                   pady=(2, 0)).configure(bg=bg)
-        self.label(box, f"{step + 1}.  When it is in PowerSoft, tick it and press 'Mark as uploaded':", 14, True,
+        orders = [w for w in waiting if not w["modify"]]
+        modify = [w for w in waiting if w["modify"]]
+        if orders:
+            if modify:
+                what = "every file below, except the MODIFY ones"
+            else:
+                what = "ALL the files below" if len(orders) > 1 else "the file below"
+            self.label(box, f"{step}.  Purchase order: {what}.", 14, True, pady=(6, 0)).configure(bg=bg)
+            if first:
+                self.label(box, "Do the Items import first: the purchase order needs the new items to be in PowerSoft.",
+                           12, color=GREY, pady=(2, 0)).configure(bg=bg)
+            step += 1
+            # D-008 amendment (2026-11-09): an uploaded purchase order is only a supplier order. Stock and costs
+            # change when its invoice is generated; one was missed on 6 Nov.
+            self.label(box, f"{step}.  Orders > Supplier orders: select each one and press Generate invoice.", 14,
+                       True, pady=(6, 0)).configure(bg=bg)
+            self.label(box, "Until then nothing changes in PowerSoft: no stock, no new costs.", 12, color=GREY,
+                       pady=(2, 0)).configure(bg=bg)
+            step += 1
+        if modify:  # D-036: the only upload with Modify ticked, so it comes last, on its own
+            self.label(box, f"{step}.  Items import, Modify TICKED: only the MODIFY file{'s' if len(modify) > 1 else ''}.",
+                       14, True, pady=(6, 0)).configure(bg=bg)
+            self.label(box, "It moves these items to the supplier we now buy them from:", 12, color=GREY,
+                       pady=(2, 0)).configure(bg=bg)
+            for w in modify:
+                for m in w["modify"]:
+                    self.label(box, f"      {m}", 12).configure(bg=bg)
+            step += 1
+        self.label(box, f"{step}.  When it is in PowerSoft, tick it and press 'Mark as uploaded':", 14, True,
                    pady=(10, 2)).configure(bg=bg)
         ticks = []
         for w in waiting:

@@ -43,6 +43,8 @@ output/Ready to upload/  → staff upload it to PowerSoft
 
 **New products.** The new-item form takes the cost from the invoice, never from typing, and refuses a selling price below cost. When one unit holds several pieces, it first offers the single item the shop already sells, so a 3-pack of something stocked doesn't become a duplicate item. A product the shop had stopped selling, whose barcode comes back on an invoice, is offered back (to be switched on again in PowerSoft) instead of being created a second time.
 
+**Suppliers stay current.** The shop orders from a wholesaler using a sales report filtered by each item's supplier, so an item must show who the shop buys it from now. When an item turns up on a different supplier's invoice, newer than the last one from its current supplier, the tool writes a small separate file that moves it. That file holds only the moving items, and only the fields the import would otherwise reset (tested field by field in the POS first), so nothing else about the item can be overwritten.
+
 **A monthly check.** Once a month a script compares what the tool has learned, and what it sent for upload, with a fresh export from PowerSoft. It lists answers worth a second look (a 250 ml can learned as the 355 ml one, a cost far from what the shop pays) and invoices marked as uploaded whose costs never reached PowerSoft, which means a purchase order was missed.
 
 ### Why Azure Document Intelligence, not a vision LLM
@@ -101,7 +103,7 @@ uv run invoice-automation --packs          # which single item each pack item co
 
 The tool needs the shop's PowerSoft item export (`data/powersoft/itemsList.csv`), so it won't match items without the shop's data. The shop PC install is [`deploy/setup.ps1`](deploy/setup.ps1); day-to-day running is in the [staff guide](deploy/guides/Staff%20guide.html) and the [admin guide](deploy/guides/Admin%20guide.html).
 
-**For shop staff:** put the scans in `1. Put invoice scans here`, double-click **Process Invoices**, answer the questions from the paper invoice and the product, then follow the Done screen: Items import for the files it lists, Purchase order for every file in `2. Excel files ready to upload`, then tick them and press **Mark as uploaded** so nothing goes in twice.
+**For shop staff:** put the scans in `1. Put invoice scans here`, double-click **Process Invoices**, answer the questions from the paper invoice and the product, then follow the Done screen: Items import for the files it lists, Purchase order for every file in `2. Excel files ready to upload` (except a MODIFY file, which goes in last with Modify ticked), then tick them and press **Mark as uploaded** so nothing goes in twice.
 
 ## Data and privacy
 
