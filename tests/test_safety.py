@@ -203,3 +203,24 @@ def test_a_table_just_read_can_be_saved_at_once(tmp_path):
     wb.save(path)
     assert read_rows(path) == [("row",)]
     save_atomic(path, wb.save)  # raises PermissionError ("open in Excel") on Windows if the file were still open
+
+
+def test_the_smoothie_bars_items_and_categories_are_left_out(tmp_path):
+    # D-037: Smoov rents a corner and has its own till; its items are in our PowerSoft but never on our invoices.
+    wb = openpyxl.Workbook()
+    for row in (["header"], [None, "Snacks", None, None, None, "30"], [None, "Smoov Smoothies", None, None, None, "SS"]):
+        wb.active.append(row)
+    wb.save(tmp_path / "categories.xlsx")
+    wb = openpyxl.Workbook()
+    wb.active.append(["header"])
+    wb.save(tmp_path / "suppliers.xlsx")
+    with (tmp_path / "items_export_2026-10-01.csv").open("w", encoding="cp1253", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(EXPORT_COLUMNS)
+        w.writerow(["7", "PROTEIN BAR", "", "5%", "1.00", "2.00", "S", "", "Snacks", "Yes"])
+        w.writerow(["SP", "PROTEIN", "SP", "19%", "0", "1.50", "DEFAULT SUPPLIER", "", "Smoov Smoothies", "No"])
+        w.writerow(["SS01", "PRAGERS SODA", "8595231221444", "19%", "1.00", "3.00", "S", "", "Smoov Products", "Yes"])
+    cat = Catalogue.load(tmp_path)
+    assert list(cat.items) == ["7"] and not cat.inactive
+    assert "8595231221444" not in cat.by_barcode
+    assert cat.category_codes == {"Snacks": "30"}

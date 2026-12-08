@@ -1185,3 +1185,18 @@ The tool never used PowerSoft's supplier field for matching: the learned table i
 **Accepted risk.** The retail price comes from the export. If the manager changes a price by hand and there is no new export on the shop PC, the next move of that item puts the old price back. He knows (2026-12-01): hand edits are rare, and he tells Zein so the export is refreshed (the same rule as items made by hand).
 
 **Reasoning.** Only the items actually moving are touched, and only the fields Modify would otherwise zero are filled: the cost is the invoice's own (never stale), so the one field that can be out of date is the retail price, for an item that is also changing supplier. It needs no attention from Zein after an update.
+
+## D-037: The smoothie bar's items are left out of the tool
+
+**Context.** Smoov, a smoothie bar, is a separate business renting a corner of the shop. It sells on its own till (POS3), but its items live in our PowerSoft, so the item export has them: 32 items in categories starting "Smoov" (Smoothies, Products, Freezos, Event), with codes like S8, SP, SBOWL. They are never on our supplier invoices. Generic names ("PROTEIN", "BOWL", "CUSTOM", "TOPPINGS", "CHOCOLATE", "COFFEE") could still come up as match candidates for a real invoice line, the category suggested for a new item could be a Smoov one, and `categories.xlsx` offers five Smoov categories in the new-item form.
+
+**Decision.** An export row whose category starts with "Smoov" (any case) is not read at all, and categories starting with "Smoov" are left out of the new-item form's list. The check is one function, `catalogue.not_ours()`, used at the two places PowerSoft data comes in.
+
+**Alternatives considered.**
+- *Treat them like inactive items (codes kept as taken).* Not needed: their codes are letters, so they can never clash with the tool's numeric new-item codes. Inactive items are also offered to be switched back on, which is wrong here.
+- *Filter in matching and in the category suggestion only.* Rejected: Smoov would still be in the item search, the pack check, the brand list and the category list, so each new feature would need to remember the filter. Filtering where the data is read covers everything.
+- *Ask for an export without Smoov's categories.* Rejected: it depends on getting the export filter right every month; the code does it every time.
+
+**Accepted risk.** Two Smoov items have real barcodes (Pragers sodas). Only if the shop itself bought Pragers from a supplier would a shop invoice have that barcode; the tool would then offer it as a new item, and PowerSoft would refuse the duplicate barcode at import. Harmless, and the manager would see it.
+
+**Reasoning.** The rule matches the real line between the two businesses (Smoov's own categories), it's one line where the data is read, and the counts stay comparable: both the new export and the one before it are filtered the same way, so the cut-off check (D-023) still works.

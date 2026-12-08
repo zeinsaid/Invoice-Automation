@@ -3,7 +3,7 @@
 PowerSoft owns what an item *is*. The tool never edits item data; it only reads the export. New
 items the tool has issued codes for (the ledger, D-012) are merged on top until a fresh export
 contains them. Inactive items (the export's optional Active column, D-031) are never matched, but
-their codes stay taken.
+their codes stay taken. The smoothie bar's items (category "Smoov ...") are not read at all (D-037).
 """
 
 import csv
@@ -25,6 +25,13 @@ PACK_LINK_SCORE = 85  # 0-100 name similarity needed to link a pack to a single 
 CODE_DIGITS = 7  # a numeric code this long is a barcode typed in as the code: no new code counts up from it (D-031)
 SHRUNK = 0.9  # a new export with fewer than 90% of the previous one's items is taken as cut off (D-023)
 PACK_LINK_MARGIN = 5  # ... and it must beat the next item by this much, or nothing is linked
+# The smoothie bar (Smoov) rents a corner and sells on its own till, but its items are in our PowerSoft. They are
+# never on our supplier invoices, so they are left out of matching and of the new-item categories (D-037).
+NOT_OURS = "SMOOV"
+
+
+def not_ours(category: str) -> bool:
+    return category.strip().upper().startswith(NOT_OURS)
 
 
 @dataclass
@@ -230,7 +237,7 @@ def _read_export(path: Path) -> tuple[dict[str, Item], dict[str, Item]]:
             if len(row) < len(header):  # a short row: the file was cut off mid-line
                 continue
             code = row[col["Item Code"]].strip()
-            if not code or row[col["Item Description"]] == "":
+            if not code or row[col["Item Description"]] == "" or not_ours(row[col["Category"]]):
                 continue
             active = "Active" not in col or row[col["Active"]].strip().lower() != "no"
             (items if active else inactive)[code] = Item(
@@ -254,7 +261,7 @@ def _category_codes(powersoft_dir: Path) -> dict[str, str]:
     codes = {}
     for row in read_rows(powersoft_dir / "categories.xlsx"):
         name = next((v for v in row[1:4] if v), None)
-        if name and row[5] is not None:
+        if name and row[5] is not None and not not_ours(str(name)):
             codes[str(name).strip()] = str(row[5]).strip()
     return codes
 
