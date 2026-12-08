@@ -1,4 +1,4 @@
-"""Cosmos Tobacco Trading profile (Winston, Camel, Karelia, Old Holborn).
+"""Cosmos Tobacco Trading profile (Winston, Camel, Karelia, Old Holborn; Lucky Strike, Pall Mall, Vogue since Dec 2026).
 
 Columns: BARCODE | ΠΡΟΙΟΝ | M.M | ΠΟΣ. | ΤΙΜΗ ΜΟΝ | ΕΚΠΤ | Φ.Π.Α | ΣΥΝΟΛΟ
 - Barcodes are piece barcodes; 8-digit ones are printed with '-n' (D-006).
@@ -24,7 +24,7 @@ COLUMNS = {
     "qty": r"^ΠOΣ",
     "price": r"TIMH",
     "disc": r"^EK",
-    "vat": r"Φ\.?Π\.?A|VAT",
+    "vat": r"Φ\.?Π\.?A|VAT|^.\.[ΠN]\.A",  # 'Φ.Π.Α' was read as 'c.n.A' (72100058756, Dec 2026)
     "total": r"ΣYNOΛO|TOTAL",
 }
 REQUIRED = "barcode"

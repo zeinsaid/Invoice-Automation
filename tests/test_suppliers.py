@@ -6,8 +6,8 @@ import pytest
 
 from invoice_automation.layout import without_handwriting
 from invoice_automation.model import ZEIN
-from invoice_automation.suppliers import (agrotis_pos, asian, athenites, base, cassandra, cocacola, fereos, hell,
-                                         identify, jawda, pambos, rainbow, skipped_reason)
+from invoice_automation.suppliers import (agrotis_pos, asian, athenites, base, cassandra, cocacola, cosmos, fereos,
+                                         hell, identify, jawda, pambos, rainbow, skipped_reason)
 
 
 def _page(rows, content="", styles=()):
@@ -108,6 +108,18 @@ def test_rainbow_summary_box_with_eight_columns_is_not_a_line():
     assert [(l.supplier_code, l.quantity, l.amount_excl_vat, l.vat_rate, l.flags) for l in inv.lines] == [
         ("302001042", 10, 39.0, 19, [])]
     assert not inv.flags
+
+
+# --- Cosmos ----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("vat_header", ["Φ.Π.Α", "c.n.A", "D.N.A"])
+def test_cosmos_vat_header_misread(vat_header):
+    # 72100058756: the scanner read the 'Φ.Π.Α' header as 'c.n.A', so no VAT column was found and every line went
+    # to Zein with VAT 0. The discount header 'ΕΚΠΤ' came out as 'EKETT' on the same scan.
+    page = _page([["BARCODE", "ΠΡΟΙΟΝ", "M.M", "ΠΟΣ.", "TIMH MON", "EKETT", vat_header, "ΣΥΝΟΛΟ"],
+                  ["40329222-n", "WINSTON RED 100.s €4.30", "PC", "10", "3.423", "0%", "19%", "40.73"]])
+    line = cosmos.parse(page, "x.pdf", 0).lines[0]
+    assert (line.description, line.barcode, line.vat_rate, line.flags) == ("WINSTON RED 100.s", "40329222", 19, [])
 
 
 # --- Fereos ----------------------------------------------------------------------------------------
