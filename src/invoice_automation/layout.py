@@ -1,6 +1,8 @@
 """Helpers for reading prebuilt-layout results (D-021): tables, cell confidence, numbers, barcodes."""
 
+import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
 # DI reports checkboxes as these markers; staff pen ticks are often read as checkboxes (D-021).
@@ -137,7 +139,9 @@ _LOOKALIKES = str.maketrans("ΑΒΕΗΙΚΜΝΟΡΤΥΧΖ", "ABEHIKMNOPTYXZ")
 
 
 def latinise(text: str) -> str:
-    return clean_text(text).upper().translate(_LOOKALIKES)
+    """Upper case, without accents ('ΠΡΟΪΟΝ' is 'ΠΡΟΙΟΝ': Cosmos, Dec 2026), look-alikes as Latin letters."""
+    letters = unicodedata.normalize("NFD", clean_text(text).upper())
+    return "".join(c for c in letters if not unicodedata.combining(c)).translate(_LOOKALIKES)
 
 
 def _grid(table: dict) -> dict[int, dict[int, dict]]:
@@ -172,6 +176,7 @@ def find_table(result: dict, columns: dict[str, str], required: str) -> list[dic
     'TOTAL ITEMS: 2'), and is skipped even when the scanner gives it as many columns as the line
     table (Pambos and Rainbow, Nov 2026).
 
+    Columns the scanner left outside the table are added from the words beside it (_add_loose_columns).
     Every field in `columns` is in every row: a column whose header wasn't found is empty. The scanner
     sometimes merges two empty columns under one header ('Disc % Discount' on Pambos, Nov 2026), and an
     empty cell is something every profile already handles; the line and total checks still apply.
@@ -192,6 +197,7 @@ def find_table(result: dict, columns: dict[str, str], required: str) -> list[dic
         header = _rows(grid, mapping, words, after=header_row - 1)[:1]
         for row in rows:  # every row carries the header's position, to show column names above a crop
             row["_header"] = header[0]["_row"] if header else Cell("", None)
+        _add_loose_columns(result, grid, header_row, columns, mapping, rows)
         for later in tables[t_index + 1:]:
             if later["columnCount"] != table["columnCount"]:
                 continue
@@ -209,6 +215,75 @@ def find_table(result: dict, columns: dict[str, str], required: str) -> list[dic
                 row.setdefault(name, Cell("", None))
         return rows
     return []
+
+
+def _add_loose_columns(result: dict, grid, header_row: int, columns: dict[str, str], mapping: dict[int, str],
+                       rows: list[dict[str, Cell]]) -> None:
+    """Columns the scanner left outside the table (Cosmos 72100058915, Dec 2026: a slightly tilted scan gave a
+    table of barcode and product only, with the quantity, price and total as loose words beside it).
+
+    A missing column is taken from loose words only if its own header word stands beside the header row,
+    outside every table. Each loose word beside a line then goes to the header nearest above it. Heights are
+    compared after taking out the page's tilt. The line and total checks still vouch for the numbers."""
+    missing = {name: pattern for name, pattern in columns.items() if name not in mapping.values()}
+    page = result["pages"][0]
+    if not missing or not rows:
+        return
+    slope = math.tan(math.radians(page.get("angle") or 0.0))
+    taken = [s for table in result["tables"] for cell in table["cells"] for s in cell.get("spans", [])]
+    loose = [w for w in page.get("words", []) if w.get("polygon")
+             and not any(_holds(s, w) for s in taken)]
+
+    def beside(r: int) -> list[dict]:
+        points = [(x, y) for cell in grid[r].values() for region in cell.get("boundingRegions") or []
+                  for x, y in zip(region["polygon"][0::2], region["polygon"][1::2])]
+        if not points:
+            return []
+        heights = [y - slope * x for x, y in points]
+        return [w for w in loose if min(heights) <= _middle(w)[1] - slope * _middle(w)[0] <= max(heights)]
+
+    headers: dict[str, float] = {}  # field -> where its header stands across the page
+    header_spans: list[dict] = []
+    for word in beside(header_row):
+        name = next((n for n, pattern in missing.items()
+                     if n not in headers and re.search(pattern, latinise(word["content"]))), None)
+        if name:
+            headers[name] = _middle(word)[0]
+            # A header wrapped onto two lines ('TIMH / MON') is one paragraph: its second line can reach
+            # down to the first item, so the whole paragraph is kept out of the lines.
+            for p in result.get("paragraphs", []):
+                if any(_holds(s, word) for s in p.get("spans", [])):
+                    header_spans += p["spans"]
+    if not headers:
+        return
+    header_words = beside(header_row)
+    loose = [w for w in loose if not any(_holds(s, w) for s in header_spans)]
+    for r, row in zip([r for r in sorted(grid) if r > header_row], rows):
+        found: dict[str, list[dict]] = {}
+        for word in beside(r):
+            found.setdefault(min(headers, key=lambda n: abs(headers[n] - _middle(word)[0])), []).append(word)
+        for name, words in found.items():
+            row[name] = Cell(clean_text(" ".join(w["content"] for w in words)), min(w["confidence"] for w in words))
+        row["_row"] = _widened(row["_row"], [w for words in found.values() for w in words])
+        row["_header"] = _widened(row["_header"], header_words)
+
+
+def _holds(span: dict, word: dict) -> bool:
+    return span["offset"] <= word["span"]["offset"] < span["offset"] + span["length"]
+
+
+def _middle(word: dict) -> tuple[float, float]:
+    return sum(word["polygon"][0::2]) / 4, sum(word["polygon"][1::2]) / 4
+
+
+def _widened(cell: Cell, words: list[dict]) -> Cell:
+    """The same cell with its box stretched over `words`, so the line's picture shows them too."""
+    if not cell.box or not words:
+        return cell
+    xs = [x for w in words for x in w["polygon"][0::2]]
+    ys = [y for w in words for y in w["polygon"][1::2]]
+    x0, y0, x1, y1 = cell.box
+    return Cell(cell.text, cell.confidence, (min(x0, *xs), min(y0, *ys), max(x1, *xs), max(y1, *ys)))
 
 
 def headless_rows(result: dict, column_counts: tuple[int, ...], tail: list[str],
