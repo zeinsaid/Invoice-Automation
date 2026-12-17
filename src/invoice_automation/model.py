@@ -41,6 +41,7 @@ class InvoiceLine:
     supplier_code: str = ""  # the supplier's own item code, a learning key that survives OCR noise in names
     amount_incl_vat: float | None = None  # set when the invoice prints no VAT: the item's rate is applied later (D-030)
     flags: list[Flag] = field(default_factory=list)
+    continues: bool = False  # the second half of a line cut by a page break, no numbers of its own (Vapes2, D-038)
     page: int = 0  # which page of the PDF the line is on
     row_index: int = -1  # position in that page's table, including non-item rows
     box: tuple[float, float, float, float] | None = None  # where the line is on the page (inches)

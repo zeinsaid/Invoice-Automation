@@ -11,6 +11,9 @@ A supplier module describes its invoice and turns one table row into an InvoiceL
     adjust(invoice, text)  optional: invoice-wide changes, e.g. a discount on the whole invoice
     VAT_PER_LINE           optional: True if the supplier rounds the VAT of each line (Hell), not of each rate
     continuation_rows(result)  optional: rows of a later page whose table has no header row
+    join_rows(rows)        optional: table rows -> one row per product, if the scanner splits them (Vapes2)
+    continues_invoice(text)  optional: is this unnamed page a later page of their invoice? Asked only right
+                           after one of their pages (Vapes2)
     OVERLAPPING_PAGES      optional: True if a long till roll is scanned in pieces that may overlap (Cassandra)
 
 This module does the rest the same way for everyone: find the table, apply staff corrections,
@@ -36,6 +39,8 @@ def parse(profile, result: dict, source, page_index: int, corrections: dict | No
     rows = find_table(result, profile.COLUMNS, profile.REQUIRED)
     if not rows and hasattr(profile, "continuation_rows"):
         rows = profile.continuation_rows(result)  # a later page whose table has no header (D-004)
+    if hasattr(profile, "join_rows"):
+        rows = profile.join_rows(rows)
     for row_index, row in enumerate(rows):
         fixed = corrections.get(str(row_index))
         if fixed:
@@ -91,6 +96,7 @@ def combine(pages: list[Invoice]) -> Invoice:
     first = pages[0]
     if first.overlapping_pages:
         _drop_overlap(pages)
+    _join_page_breaks(pages)
     lines = [line for p in pages for line in p.lines]
     header = None
     for i, line in enumerate(lines, 1):
@@ -113,6 +119,19 @@ def combine(pages: list[Invoice]) -> Invoice:
     if not lines:
         invoice.flags.append(Flag(RED, "row", "No item lines could be read.", ZEIN))
     return invoice
+
+
+def _join_page_breaks(pages: list[Invoice]) -> None:
+    """A line cut by a page break (D-038): the model and the numbers end one page, the rest of the name and the
+    barcode start the next. The second half is added to the first. If the line before already has a barcode,
+    the halves don't belong together: the second one stays, and staff are asked about it."""
+    for before, page in zip(pages, pages[1:]):
+        if not (before.lines and page.lines and page.lines[0].continues) or before.lines[-1].barcode:
+            continue
+        first, rest = before.lines[-1], page.lines.pop(0)
+        first.description = f"{first.description} {rest.description}".strip()
+        first.barcode = rest.barcode
+        first.flags += [f for f in rest.flags if f.kind != UNREADABLE]  # its numbers are on the first half
 
 
 def _drop_overlap(pages: list[Invoice]) -> None:

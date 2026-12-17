@@ -1208,3 +1208,29 @@ The tool never used PowerSoft's supplier field for matching: the learned table i
 **Accepted risk.** Two Smoov items have real barcodes (Pragers sodas). Only if the shop itself bought Pragers from a supplier would a shop invoice have that barcode; the tool would then offer it as a new item, and PowerSoft would refuse the duplicate barcode at import. Harmless, and the manager would see it.
 
 **Reasoning.** The rule matches the real line between the two businesses (Smoov's own categories), it's one line where the data is read, and the counts stay comparable: both the new export and the one before it are filtered the same way, so the cut-off check (D-023) still works.
+
+## D-038: D.A. Ewsale Trading ("Vapes2"): products split over rows and pages are put back together
+
+**Status:** Accepted · 2026-12-17
+
+**Context.** Vapes2 (PowerSoft supplier 10000028) sells vapes: Crystal, Geekbar, Spark, SKE. Its first itemized invoice is #0000092 (16 December 2026, two pages, 19 lines, 759.22). Columns: Product or Service, Price, Quantity, Line Total. Every line has the barcode of one piece and a price per piece before VAT, so matching and pieces are easy. The layout isn't:
+- A product is printed on two lines: the model ("Geekbar"), then its option and barcode ("Flavour: 24 Strawberry Ice - 6979193576637"). The scanner returns that as one table row, or as two with the numbers on the first, or as two with the numbers on the second, all in the same scan.
+- The page break fell inside a product: "Geekbar 2.00 20 40.00" ends page 1, "Flavour: 15 Kiwi Passion Fruit Guava - ..." starts page 2.
+- Page 2 doesn't name the supplier, so the tool would have made it a second invoice, "enter by hand".
+
+**Decision.**
+- New profile `suppliers/vapes2.py`, recognised by "EWSALE".
+- **One rule joins the rows:** a row that starts with an option ("Flavour:", "Colour:", any "Word:") belongs to the model above it, wherever the numbers are. Never if both rows have numbers, or the product above already has its barcode (`join_rows`, an optional step in `base.parse`).
+- **A half line at the top of a page is added to the last line of the page before**, if that line has no barcode yet (`base.combine`). If it doesn't fit, it stays a line of its own and staff are asked.
+- **A page with no supplier name joins only the invoice right before it in the scan**, and only if that invoice's profile knows it as a later page (`continues_invoice`: the same column names or the totals, and no invoice header). On its own it is still "enter by hand".
+- **VAT is 19% on every line.** The rate is printed once, on the last page, and everything they sell is 19%. Another rate would fail the total check.
+- The total checked is "Invoice Total". The name of a new item is the model plus the option ("SKE 20k Pods 6 Cherry Ice"); staff can change it in the form.
+
+**Result on the first invoice.** One invoice, 19 lines, 759.22 to the cent. 15 products were already in PowerSoft (bought from Pambos until now) and matched by barcode with no question; they move to Vapes2 (D-036). Four are new. The other sample invoices read exactly as before.
+
+**Alternatives considered.**
+- *Recognise page 2 by its column names ("Product or Service").* Rejected: it looks like a generic invoice template, so another supplier's page could be read as Vapes2.
+- *Handle the three row shapes seen, one by one.* Rejected: the scanner chose differently within one page, so the next scan can bring a fourth. The rule uses what the paper means, not how the scanner cut it.
+- *Join any unrecognised page to the invoice before it.* Rejected: two suppliers scanned into one PDF is normal (D-004).
+
+**Reasoning.** The joining is generous but checked: quantity x price must give each line total, the barcode has a check digit, and the lines must add up to the total on the paper. A wrong join becomes a question, not a wrong quantity.

@@ -4,10 +4,11 @@ import re
 
 import pytest
 
+from invoice_automation import pipeline
 from invoice_automation.layout import without_handwriting
 from invoice_automation.model import ZEIN
 from invoice_automation.suppliers import (agrotis_pos, asian, athenites, base, cassandra, cocacola, cosmos, fereos,
-                                         hell, identify, jawda, pambos, rainbow, skipped_reason)
+                                         hell, identify, jawda, pambos, rainbow, skipped_reason, vapes2)
 
 
 def _page(rows, content="", styles=()):
@@ -297,6 +298,62 @@ def test_jawda_invoice():
     assert [(l.quantity, l.amount_excl_vat, l.vat_rate, l.printed_factor, l.pieces_known) for l in inv.lines] == [
         (2, 28.80, 19, 18, False), (2, 19.20, 19, 12, False)]
     assert (inv.number, str(inv.date), inv.printed_total, inv.computed_total) == ("7", "2026-12-03", 57.12, 57.12)
+
+
+# --- Vapes2 (D-038) ---------------------------------------------------------------------------------
+
+VAPES2_HEADER = ["Product or Service", "Price", "Quantity", "Line Total"]
+VAPES2_FIRST = "Invoice #0000007\nIssue Date: 3/12/2026 Due Date: 2/1/2027\nD.A. Ewsale Trading\nBill to: A SHOP"
+VAPES2_LAST = ("Product or Service\nPrice\nQuantity\nLine Total\nSubtotal\n\u20ac1,050.00\nVat (19%)\n\u20ac199.50\n"
+               "Invoice Total\n\u20ac1,249.50\nAmount Paid\n\u20ac0.00\nBalance Due\n\u20ac1,249.50")
+
+
+def _vapes2_pages(first_rows, last_rows):
+    return (_page([VAPES2_HEADER] + first_rows, VAPES2_FIRST), _page([VAPES2_HEADER] + last_rows, VAPES2_LAST))
+
+
+def test_vapes2_products_split_over_rows_and_pages():
+    # The scanner makes one row of a product, or two with the numbers on either one; a page break cuts the last.
+    first, last = _vapes2_pages(
+        [["Testbar 1000 Flavour: Mint Ice - 5290000000017", "\u20ac3.00", "10", "\u20ac30.00"],
+         ["Testbar 1000", "\u20ac3.00", "20", "\u20ac60.00"], ["Flavour: Kiwi - 5290000000024", "", "", ""],
+         ["Testpod", "", "", ""], ["Colour: 2 Deep Blue - 5290000000031", "\u20ac2.00", "30", "\u20ac60.00"],
+         ["Testpod", "\u20ac2.00", "50", "\u20ac100.00"]],
+        [["Flavour: 15 Lemon & Lime - 5290000000048", "", "", ""],
+         ["Testkit", "", "", ""], ["Flavour: 777 - 1111111111116", "\u20ac8.00", "100", "\u20ac800.00"]])
+    assert identify(VAPES2_FIRST) is vapes2
+    inv = base.combine([vapes2.parse(first, "x.pdf", 0), vapes2.parse(last, "x.pdf", 1)])
+    assert [(l.description, l.barcode, l.quantity, l.amount_excl_vat, l.flags) for l in inv.lines] == [
+        ("Testbar 1000 Mint Ice", "5290000000017", 10, 30.0, []), ("Testbar 1000 Kiwi", "5290000000024", 20, 60.0, []),
+        ("Testpod 2 Deep Blue", "5290000000031", 30, 60.0, []), ("Testpod 15 Lemon & Lime", "5290000000048", 50, 100.0, []),
+        ("Testkit 777", "1111111111116", 100, 800.0, [])]
+    assert (inv.number, str(inv.date), inv.printed_total, inv.computed_total) == ("0000007", "2026-12-03", 1249.50, 1249.50)
+
+
+def test_vapes2_half_lines_that_do_not_fit_are_asked_about():
+    # The line before already has its barcode: the half line is not added to it, and staff see it.
+    first, last = _vapes2_pages([["Testbar Flavour: Mint - 5290000000017", "\u20ac3.00", "10", "\u20ac30.00"]],
+                                [["Flavour: Kiwi - 5290000000024", "", "", ""]])
+    inv = base.combine([vapes2.parse(first, "x.pdf", 0), vapes2.parse(last, "x.pdf", 1)])
+    assert [(l.barcode, [f.kind for f in l.flags]) for l in inv.lines] == [
+        ("5290000000017", []), ("5290000000024", ["unreadable"])]
+
+
+def test_vapes2_unnamed_page_is_theirs_only_after_their_page():
+    assert identify(VAPES2_LAST) is None  # alone it could be any supplier using the same invoice template
+    assert vapes2.continues_invoice(VAPES2_LAST)
+    assert vapes2.continues_invoice("Subtotal\nInvoice Total\n\u20ac5.95\nBalance Due\n\u20ac5.95")  # only the totals
+    assert not vapes2.continues_invoice("Invoice #0000009\nIssue Date: 3/12/2026\n" + VAPES2_LAST)  # a new invoice
+
+
+def test_vapes2_pages_become_one_invoice(monkeypatch):
+    first, last = _vapes2_pages([["Testpod", "\u20ac2.00", "50", "\u20ac100.00"]],
+                                [["Flavour: Lemon - 5290000000048", "", "", ""]])
+    unknown = _page([["A"]], "A LETTER FROM THE BANK")
+    scan = [last, first, last, unknown, last]
+    monkeypatch.setattr(pipeline, "analyze_page", lambda file, page, model: scan[page])
+    entries = pipeline.split([pipeline.Entry("x.pdf", list(range(5)), "now", status=pipeline.NEW)])
+    assert [e.pages for e in entries] == [[0], [1, 2], [3], [4]]
 
 
 # --- Cassandra: a long till roll scanned in two pieces (D-004 amendment 2026-11-09) ----------------------------

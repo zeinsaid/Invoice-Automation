@@ -118,7 +118,8 @@ def split(entries: list[Entry]) -> list[Entry]:
 
     A page joins the invoice before it if the same supplier profile recognises it and the invoice
     numbers don't differ (a continuation page may not print the number). A page no profile
-    recognises always stands alone (it becomes "enter by hand").
+    recognises stands alone (it becomes "enter by hand"), unless the profile of the page before knows it
+    as a later page of its own invoice (Vapes2's page 2 doesn't name the supplier, D-038).
     """
     out = []
     for entry in entries:
@@ -128,9 +129,12 @@ def split(entries: list[Entry]) -> list[Entry]:
         groups: list[tuple[object, str | None, list[int]]] = []
         for page in entry.pages:
             layout = analyze_page(Path(entry.file), page, "prebuilt-layout")
-            profile = suppliers.identify(layout.get("content", ""))
-            number = profile.parse(layout, Path(entry.file), page).number if profile else None
+            text = layout.get("content", "")
+            profile = suppliers.identify(text)
             last = groups[-1] if groups else None
+            if profile is None and last and hasattr(last[0], "continues_invoice") and last[0].continues_invoice(text):
+                profile = last[0]
+            number = profile.parse(layout, Path(entry.file), page).number if profile else None
             if (profile and last and last[0] is profile
                     and (number is None or last[1] is None or number == last[1])):
                 last[2].append(page)
